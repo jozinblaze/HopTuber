@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Model maker</title>
+<style>
+  body { margin: 0; padding: 20px; background: #1d1f26; color: #e4e4e8; font: 15px "Segoe UI", sans-serif; }
+  main { max-width: 940px; margin: auto; display: grid; grid-template-columns: 1fr 380px; gap: 28px; }
+  h1 { font-size: 22px; margin: 0 0 4px; } p { margin: 0 0 14px; color: #b4b7c2; }
+  #drop { display: block; border: 2px dashed #5b6072; border-radius: 6px; padding: 22px; text-align: center; cursor: pointer; }
+  #drop.over, #drop:focus-within { border-color: #fff; }
+  #drop input { position: absolute; opacity: 0; width: 1px; }
+  .slots { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 16px 0; }
+  .slot { background: #2a2d37; border-radius: 6px; padding: 10px; cursor: pointer; }
+  .slot.ok { background: #25452c; } .slot b { display: block; } .slot span { font-size: 13px; color: #c3c6d0; overflow-wrap: anywhere; }
+  .slot input { position: absolute; opacity: 0; width: 1px; height: 1px; } .slot:focus-within { outline: 2px solid #fff; }
+  label.field { display: block; margin: 10px 0; } label.field input[type=text] { width: 100%; box-sizing: border-box; margin-top: 3px; }
+  input[type=text] { font: inherit; color: inherit; background: #2a2d37; border: 1px solid #4a4f5e; border-radius: 4px; padding: 7px; }
+  input[type=range] { width: 100%; }
+  button { font: inherit; color: #fff; background: #a32234; border: 0; border-radius: 4px; padding: 10px 16px; cursor: pointer; }
+  button:disabled { background: #3a3e4a; color: #9a9dab; cursor: default; } button.plain { background: #343844; }
+  :focus-visible { outline: 2px solid #fff; }
+  canvas { width: 100%; background: #6f8f86; border-radius: 6px; } #note { color: #ffb0a0; min-height: 1.4em; margin-top: 10px; }
+  @media (max-width: 800px) { main { grid-template-columns: 1fr; } }
+</style></head><body><main>
+<section>
+  <h1>Model maker</h1>
+  <p>Four pictures in, one model file out. Nothing gets uploaded.</p>
+  <label id="drop">Drop all four PNGs here, or click to pick them<br><small>EyesOpen / EyesClosed and MouthOpen / MouthClosed in the file names sorts them for you</small><input type="file" id="many" accept="image/png" multiple></label>
+  <div class="slots" id="slots"></div>
+  <label class="field">Model name<input type="text" id="name"></label>
+  <label class="field">Made by<input type="text" id="creator"></label>
+  <label class="field">Link<input type="text" id="link" placeholder="optional"></label>
+  <button id="save" disabled>Save model file</button>
+  <div id="note" role="status"></div>
+</section>
+<section>
+  <canvas id="c" width="760" height="760"></canvas>
+  <p style="margin-top:10px"><button class="plain" id="talk">Hold to talk</button></p>
+  <label class="field">Bounce<input type="range" id="bounce" min="0" max="3" step="0.1" value="1"></label>
+  <label class="field">Breathing<input type="range" id="breathing" min="0" max="3" step="0.1" value="1"></label>
+</section>
+</main>
+<script>
+// Opens a .pngtuber model and draws it. 
+//
+// A model file is plain text (JSON):
+//   format, version, type      "pngtuber-model", 1, "basic"
+//   name, creator, link        who made it
+//   width, height              size of the pictures
+//   motion                     bounce, breathing, blinkMin and blinkMax in seconds
+//   pictures                   the PNGs, stored inside the file (base64)
+//
+// A model can only hold pictures and settings, never code or file paths.
+// "layered" models will be the same file with a layers list added.
+
+const BASIC = ["eyesOpen_mouthClosed", "eyesOpen_mouthOpen", "eyesClosed_mouthClosed", "eyesClosed_mouthOpen"];
+
+function openPicture(base64) {
+  return new Promise((done, fail) => {
+    if (typeof base64 !== "string" || !base64.startsWith("iVBORw0KGgo")) return fail(new Error("not a PNG"));
+    const img = new Image();
+    img.onload = () => done(img); img.onerror = () => fail(new Error("broken picture"));
+    img.src = "data:image/png;base64," + base64;
+  });
+}
+
+async function openModel(text) {
+  let m;
+  try { m = JSON.parse(text); } catch { throw new Error("this isn't a model file"); }
+  if (m?.format !== "pngtuber-model") throw new Error("this isn't a model file");
+  if (m.version !== 1 || m.type !== "basic") throw new Error("this model needs a newer version");
+  const images = {};
+  for (const key of BASIC) {
+    try { images[key] = await openPicture(m.pictures?.[key]); }
+    catch { throw new Error("the model is missing " + key); }
+  }
+  const num = (v, normal, most = 5) => Number.isFinite(v) ? Math.min(most, Math.max(0, v)) : normal;
+  const min = Math.max(0.5, num(m.motion?.blinkMin, 2.5, 60));
+  return {
+    name: String(m.name || "Model"), images,
+    motion: { bounce: num(m.motion?.bounce, 1), breathing: num(m.motion?.breathing, 1),
+              blinkEvery: [min, Math.max(min, num(m.motion?.blinkMax, 6, 60))] }
+  };
+}
+
+class Avatar {
+  constructor(canvas) {
+    this.canvas = canvas; this.ctx = canvas.getContext("2d"); this.ctx.imageSmoothingQuality = "high";
+    this.images = null; this.motion = { bounce: 1, breathing: 1, blinkEvery: [2.5, 6] };
+    this.talking = false; this.loud = 0.5;       // loud goes from 0 to 1
+    this.push = 0; this.last = 0; this.nextBlink = 2000;
+  }
+  draw(now) {
+    const { ctx, canvas: { width: w, height: h }, motion } = this;
+    const dt = Math.min(0.05, (now - this.last) / 1000); this.last = now;
+    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, w, h);
+    if (!this.images) return;
+    if (now > this.nextBlink + 130) {
+      const [a, b] = motion.blinkEvery;
+      this.nextBlink = now + 1000 * (a + Math.random() * (b - a));
+    }
+    const eyes = now > this.nextBlink ? "eyesClosed" : "eyesOpen", mouth = this.talking ? "mouthOpen" : "mouthClosed";
+    const img = this.images[eyes + "_" + mouth];
+    this.push += ((this.talking ? 0.4 + this.loud * 0.6 : 0) - this.push) * (1 - Math.exp(-20 * dt));
+    // stretches up from the bottom edge, so there is never a gap underneath
+    const s = Math.sin(now / 1100) * 0.004 * motion.breathing + this.push * 0.022 * motion.bounce;
+    const size = 0.93 * Math.min(w / img.width, h / img.height);
+    const dw = img.width * size * (1 - s / 2), dh = img.height * size * (1 + s);
+    ctx.drawImage(img, (w - dw) / 2, h - dh, dw, dh);
+  }
+}
+</script>
+<script>
+const $ = id => document.getElementById(id);
+const SLOTS = {
+  eyesOpen_mouthClosed: "Eyes open, mouth closed", eyesOpen_mouthOpen: "Eyes open, mouth open",
+  eyesClosed_mouthClosed: "Eyes closed, mouth closed", eyesClosed_mouthOpen: "Eyes closed, mouth open"
+};
+const files = {}, boxes = {}, images = {};
+const motion = () => ({ bounce: +$("bounce").value, breathing: +$("breathing").value, blinkMin: 2.5, blinkMax: 6 });
+const shown = () => ({ ...motion(), blinkEvery: [2.5, 6] });
+const show = new Avatar($("c"));
+
+for (const key in SLOTS) {
+  const box = document.createElement("label"), title = document.createElement("b"), text = document.createElement("span"), pick = document.createElement("input");
+  box.className = "slot"; title.textContent = SLOTS[key]; text.textContent = "click to pick";
+  pick.type = "file"; pick.accept = "image/png"; pick.onchange = () => pick.files[0] && put(key, pick.files[0]);
+  box.append(title, text, pick); $("slots").append(box); boxes[key] = { box, text };
+}
+
+// works the slot out from the file name
+function sort(name) {
+  const n = name.toLowerCase().replace(/[^a-z]/g, "");
+  const eyes = n.includes("eyesopen") ? "eyesOpen" : n.includes("eyesclosed") ? "eyesClosed" : "";
+  const mouth = n.includes("mouthopen") ? "mouthOpen" : n.includes("mouthclosed") ? "mouthClosed" : "";
+  return eyes && mouth ? eyes + "_" + mouth : "";
+}
+
+async function put(key, file) {
+  const data = await new Promise(done => { const r = new FileReader(); r.onload = () => done(r.result.split(",")[1] || ""); r.readAsDataURL(file); });
+  try { images[key] = await openPicture(data); } catch { return $("note").textContent = file.name + " isn't a PNG I can open."; }
+  files[key] = data;
+  boxes[key].box.className = "slot ok"; boxes[key].text.textContent = file.name;
+  if (!$("name").value) $("name").value = file.name.split(/[_ -]*eyes/i)[0].replace(/\.png$/i, "");
+  check();
+}
+
+async function many(list) {
+  const lost = [];
+  for (const f of list) { const key = sort(f.name); if (key) await put(key, f); else lost.push(f.name); }
+  if (lost.length) $("note").textContent = "Couldn't tell where these go, pick their box instead: " + lost.join(", ");
+}
+
+function check() {
+  const all = Object.keys(SLOTS).every(k => files[k]), sizes = new Set(Object.values(images).map(i => i.width + " x " + i.height));
+  $("note").textContent = sizes.size > 1 ? "These aren't all the same size, so the model would jump around: " + [...sizes].join(", ") : "";
+  $("save").disabled = !all || sizes.size > 1;
+  if (all && sizes.size === 1) { show.images = { ...images }; show.motion = shown(); }
+}
+
+// remembers your name and link for next time
+for (const id of ["creator", "link"]) {
+  try { $(id).value = localStorage.getItem("maker_" + id) || ""; } catch {}
+  $(id).onchange = () => { try { localStorage.setItem("maker_" + id, $(id).value); } catch {} };
+}
+$("many").onchange = e => many(e.target.files);
+$("drop").ondragover = e => { e.preventDefault(); $("drop").className = "over"; };
+$("drop").ondragleave = () => $("drop").className = "";
+$("drop").ondrop = e => { e.preventDefault(); $("drop").className = ""; many(e.dataTransfer.files); };
+$("bounce").oninput = $("breathing").oninput = () => show.motion = shown();
+$("talk").onpointerdown = () => show.talking = true;
+addEventListener("pointerup", () => show.talking = false);
+$("talk").onkeydown = e => { if (e.key === " " || e.key === "Enter") show.talking = true; };
+$("talk").onkeyup = () => show.talking = false;
+
+$("save").onclick = () => {
+  const name = $("name").value.trim() || "My model", first = images.eyesOpen_mouthClosed;
+  const model = {
+    format: "pngtuber-model", version: 1, type: "basic",
+    name, creator: $("creator").value.trim(), link: $("link").value.trim(),
+    width: first.width, height: first.height, motion: motion(), pictures: files
+  };
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(model)])); a.download = name.replace(/[^\w -]/g, "") + ".pngtuber"; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+};
+(function loop(now) { show.draw(now || 0); requestAnimationFrame(loop); })();
+</script></body></html>

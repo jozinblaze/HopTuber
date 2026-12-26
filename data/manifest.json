@@ -1,0 +1,12 @@
+{
+  "display_name": "HopTuber",
+  "id": "hoptuber",
+  "name": "hoptuber",
+  "version": "0.1.0",
+  "os_arch": "windows-x64",
+  "description": "PNGTuber models that talk, blink and hop",
+  "long_description": "Adds a HopTuber source. Pick a .pngtuber model and it talks, blinks and hops with your mic.",
+  "urls": { "repository": "", "website": "https://ko-fi.com/jozinblaze", "support": "" },
+  "has_banner": false,
+  "has_icon": false
+}
