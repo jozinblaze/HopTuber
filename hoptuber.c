@@ -25,7 +25,7 @@
 #define STBI_MAX_DIMENSIONS 8192
 #include "stb_image.h"
 
-#define HOPTUBER_VERSION "0.1.0"
+#define HOPTUBER_VERSION "0.1.1"
 #define BIGGEST_FILE (200 * 1024 * 1024)
 #define HEIGHT 1080.0f     // how tall the source is in OBS before you resize it
 #define HEADROOM 0.93f     // leaves space above the head for the bounce
@@ -57,6 +57,8 @@ struct hoptuber {
 	obs_weak_source_t *mic;
 	float mic_wait;
 	atomic_int level; // dB x 100, written by the audio thread
+	atomic_bool heard_something;
+	float mic_silent_for;
 
 	// settings
 	float talk_at, hold, bounce, breathing;
@@ -270,6 +272,7 @@ static void heard(void *data, obs_source_t *mic, const struct audio_data *audio,
 	}
 	const float db = loudest > 0.0f ? 20.0f * log10f(loudest) : -100.0f;
 	atomic_store(&h->level, (int)(fmaxf(db, -100.0f) * 100.0f));
+	atomic_store(&h->heard_something, true);
 }
 
 static void drop_mic(struct hoptuber *h)
@@ -420,7 +423,9 @@ static void tick(void *data, float seconds)
 		find_mic(h);
 	}
 
-	const float db = (float)atomic_load(&h->level) / 100.0f;
+	// an unplugged mic stops sending anything, so don't stay stuck on the last thing it heard
+	h->mic_silent_for = atomic_exchange(&h->heard_something, false) ? 0.0f : h->mic_silent_for + seconds;
+	const float db = h->mic_silent_for > 0.3f ? -100.0f : (float)atomic_load(&h->level) / 100.0f;
 	h->quiet_for = db > h->talk_at ? 0.0f : h->quiet_for + seconds;
 	h->talking = h->quiet_for <= h->hold;
 
