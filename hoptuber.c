@@ -25,7 +25,7 @@
 #define STBI_MAX_DIMENSIONS 8192
 #include "stb_image.h"
 
-#define HOPTUBER_VERSION "0.1.1"
+#define HOPTUBER_VERSION "0.3.0"
 #define BIGGEST_FILE (200 * 1024 * 1024)
 #define HEIGHT 1080.0f     // how tall the source is in OBS before you resize it
 #define HEADROOM 0.93f     // leaves space above the head for the bounce
@@ -537,6 +537,8 @@ static obs_properties_t *properties(void *data)
 	obs_property_int_set_suffix(p, "%");
 
 	obs_properties_add_button2(props, "open_again", "Open the model file again", open_again, h);
+	obs_properties_add_text(props, "credits", "HopTuber " HOPTUBER_VERSION " by <a href=\"https://ko-fi.com/jozinblaze\">JozinBlaze</a>",
+				OBS_TEXT_INFO);
 	return props;
 }
 
