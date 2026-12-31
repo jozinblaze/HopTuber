@@ -22,8 +22,8 @@
 </style></head><body><main>
 <section>
   <h1>Model maker</h1>
-  <p>Four pictures in, one model file out. Nothing gets uploaded.</p>
-  <label id="drop">Drop all four PNGs here, or click to pick them<br><small>EyesOpen / EyesClosed and MouthOpen / MouthClosed in the file names sorts them for you</small><input type="file" id="many" accept="image/png" multiple></label>
+  <p>Four pictures in, one model file out. Yelling is an optional fifth. Nothing gets uploaded.</p>
+  <label id="drop">Drop your PNGs here, or click to pick them<br><small>EyesOpen / EyesClosed and MouthOpen / MouthClosed in the file names sorts them for you</small><input type="file" id="many" accept="image/png" multiple></label>
   <div class="slots" id="slots"></div>
   <label class="field">Model name<input type="text" id="name"></label>
   <label class="field">Made by<input type="text" id="creator"></label>
@@ -33,7 +33,7 @@
 </section>
 <section>
   <canvas id="c" width="760" height="760"></canvas>
-  <p style="margin-top:10px"><button class="plain" id="talk">Hold to talk</button></p>
+  <p style="margin-top:10px"><button class="plain" id="talk">Hold to talk</button> <button class="plain" id="yell" disabled>Hold to yell</button></p>
   <label class="field">Bounce<input type="range" id="bounce" min="0" max="3" step="0.1" value="1"></label>
   <label class="field">Breathing<input type="range" id="breathing" min="0" max="3" step="0.1" value="1"></label>
 </section>
@@ -46,7 +46,7 @@
 //   name, creator, link        who made it
 //   width, height              size of the pictures
 //   motion                     bounce, breathing, blinkMin and blinkMax in seconds
-//   pictures                   the PNGs, stored inside the file (base64)
+//   pictures                   the PNGs, stored inside the file (base64). "yelling" is optional
 //
 // A model can only hold pictures and settings, never code or file paths.
 // "layered" models will be the same file with a layers list added.
@@ -72,6 +72,7 @@ async function openModel(text) {
     try { images[key] = await openPicture(m.pictures?.[key]); }
     catch { throw new Error("the model is missing " + key); }
   }
+  if (m.pictures.yelling) images.yelling = await openPicture(m.pictures.yelling);
   const num = (v, normal, most = 5) => Number.isFinite(v) ? Math.min(most, Math.max(0, v)) : normal;
   const min = Math.max(0.5, num(m.motion?.blinkMin, 2.5, 60));
   return {
@@ -85,7 +86,7 @@ class Avatar {
   constructor(canvas) {
     this.canvas = canvas; this.ctx = canvas.getContext("2d"); this.ctx.imageSmoothingQuality = "high";
     this.images = null; this.motion = { bounce: 1, breathing: 1, blinkEvery: [2.5, 6] };
-    this.talking = false; this.loud = 0.5;       // loud goes from 0 to 1
+    this.talking = this.yelling = false; this.loud = 0.5;       // loud goes from 0 to 1
     this.push = 0; this.last = 0; this.nextBlink = 2000;
   }
   draw(now) {
@@ -98,8 +99,8 @@ class Avatar {
       this.nextBlink = now + 1000 * (a + Math.random() * (b - a));
     }
     const eyes = now > this.nextBlink ? "eyesClosed" : "eyesOpen", mouth = this.talking ? "mouthOpen" : "mouthClosed";
-    const img = this.images[eyes + "_" + mouth];
-    this.push += ((this.talking ? 0.4 + this.loud * 0.6 : 0) - this.push) * (1 - Math.exp(-20 * dt));
+    const img = this.yelling && this.images.yelling || this.images[eyes + "_" + mouth];
+    this.push += ((this.yelling ? 1 : this.talking ? 0.4 + this.loud * 0.6 : 0) - this.push) * (1 - Math.exp(-20 * dt));
     // stretches up from the bottom edge, so there is never a gap underneath
     const s = Math.sin(now / 1100) * 0.004 * motion.breathing + this.push * 0.022 * motion.bounce;
     const size = 0.93 * Math.min(w / img.width, h / img.height);
@@ -112,7 +113,8 @@ class Avatar {
 const $ = id => document.getElementById(id);
 const SLOTS = {
   eyesOpen_mouthClosed: "Eyes open, mouth closed", eyesOpen_mouthOpen: "Eyes open, mouth open",
-  eyesClosed_mouthClosed: "Eyes closed, mouth closed", eyesClosed_mouthOpen: "Eyes closed, mouth open"
+  eyesClosed_mouthClosed: "Eyes closed, mouth closed", eyesClosed_mouthOpen: "Eyes closed, mouth open",
+  yelling: "Yelling (optional)"
 };
 const files = {}, boxes = {}, images = {};
 const motion = () => ({ bounce: +$("bounce").value, breathing: +$("breathing").value, blinkMin: 2.5, blinkMax: 6 });
@@ -129,6 +131,7 @@ for (const key in SLOTS) {
 // works the slot out from the file name
 function sort(name) {
   const n = name.toLowerCase().replace(/[^a-z]/g, "");
+  if (n.includes("yell") || n.includes("scream")) return "yelling";
   const eyes = n.includes("eyesopen") ? "eyesOpen" : n.includes("eyesclosed") ? "eyesClosed" : "";
   const mouth = n.includes("mouthopen") ? "mouthOpen" : n.includes("mouthclosed") ? "mouthClosed" : "";
   return eyes && mouth ? eyes + "_" + mouth : "";
@@ -150,8 +153,9 @@ async function many(list) {
 }
 
 function check() {
-  const all = Object.keys(SLOTS).every(k => files[k]), sizes = new Set(Object.values(images).map(i => i.width + " x " + i.height));
+  const all = BASIC.every(k => files[k]), sizes = new Set(Object.values(images).map(i => i.width + " x " + i.height));
   $("note").textContent = sizes.size > 1 ? "These aren't all the same size, so the model would jump around: " + [...sizes].join(", ") : "";
+  $("yell").disabled = !images.yelling;
   $("save").disabled = !all || sizes.size > 1;
   if (all && sizes.size === 1) { show.images = { ...images }; show.motion = shown(); }
 }
@@ -166,10 +170,12 @@ $("drop").ondragover = e => { e.preventDefault(); $("drop").className = "over"; 
 $("drop").ondragleave = () => $("drop").className = "";
 $("drop").ondrop = e => { e.preventDefault(); $("drop").className = ""; many(e.dataTransfer.files); };
 $("bounce").oninput = $("breathing").oninput = () => show.motion = shown();
-$("talk").onpointerdown = () => show.talking = true;
-addEventListener("pointerup", () => show.talking = false);
-$("talk").onkeydown = e => { if (e.key === " " || e.key === "Enter") show.talking = true; };
-$("talk").onkeyup = () => show.talking = false;
+for (const [id, what] of [["talk", "talking"], ["yell", "yelling"]]) {
+  $(id).onpointerdown = () => show[what] = true;
+  $(id).onkeydown = e => { if (e.key === " " || e.key === "Enter") show[what] = true; };
+  $(id).onkeyup = () => show[what] = false;
+}
+addEventListener("pointerup", () => show.talking = show.yelling = false);
 
 $("save").onclick = () => {
   const name = $("name").value.trim() || "My model", first = images.eyesOpen_mouthClosed;

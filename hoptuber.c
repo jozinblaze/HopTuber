@@ -5,7 +5,7 @@
 // the terms of the GNU General Public License as published by the Free Software
 // Foundation; either version 2 of the License, or (at your option) any later version.
 //
-// How it works: load_model opens the file and puts its 4 pictures on the graphics
+// How it works: load_model opens the file and puts its pictures on the graphics
 // card, heard gets the mic's sound, tick works out blinking and bouncing, and
 // render draws the right picture.
 
@@ -25,7 +25,7 @@
 #define STBI_MAX_DIMENSIONS 8192
 #include "stb_image.h"
 
-#define HOPTUBER_VERSION "0.3.0"
+#define HOPTUBER_VERSION "0.4.0"
 #define BIGGEST_FILE (200 * 1024 * 1024)
 #define HEIGHT 1080.0f     // how tall the source is in OBS before you resize it
 #define HEADROOM 0.93f     // leaves space above the head for the bounce
@@ -34,10 +34,10 @@ OBS_DECLARE_MODULE()
 MODULE_EXPORT const char *obs_module_name(void) { return "HopTuber"; }
 MODULE_EXPORT const char *obs_module_description(void) { return "PNGTuber models that talk, blink and hop"; }
 
-enum { EYES_OPEN_MOUTH_CLOSED, EYES_OPEN_MOUTH_OPEN, EYES_CLOSED_MOUTH_CLOSED, EYES_CLOSED_MOUTH_OPEN, PICTURES };
+enum { EYES_OPEN_MOUTH_CLOSED, EYES_OPEN_MOUTH_OPEN, EYES_CLOSED_MOUTH_CLOSED, EYES_CLOSED_MOUTH_OPEN, YELLING, PICTURES };
 #define SIZES 3
 static const char *picture_names[PICTURES] = {"eyesOpen_mouthClosed", "eyesOpen_mouthOpen", "eyesClosed_mouthClosed",
-					      "eyesClosed_mouthOpen"};
+					      "eyesClosed_mouthOpen", "yelling"}; // yelling is optional
 
 struct hoptuber {
 	obs_source_t *source;
@@ -61,11 +61,12 @@ struct hoptuber {
 	float mic_silent_for;
 
 	// settings
-	float talk_at, hold, bounce, breathing;
+	float talk_at, yell_at, hold, bounce, breathing;
+	bool dim;
 
 	// right now
-	float quiet_for, time, push, until_blink, blinking;
-	bool talking;
+	float quiet_for, no_yell_for, time, push, until_blink, blinking, brightness;
+	bool talking, yelling;
 };
 
 // ---------- model file ----------
@@ -203,6 +204,8 @@ static void load_model(struct hoptuber *h)
 		stored = obs_data_get_obj(model, "pictures");
 
 	for (int i = 0; i < PICTURES && !problem; i++) {
+		if (i == YELLING && !*obs_data_get_string(stored, picture_names[i]))
+			break;
 		size_t bytes = 0;
 		int w = 0, ht = 0, channels = 0;
 		unsigned char *png = from_base64(obs_data_get_string(stored, picture_names[i]), &bytes);
@@ -341,6 +344,7 @@ static const char *get_name(void *unused)
 static void defaults(obs_data_t *settings)
 {
 	obs_data_set_default_double(settings, "talk_at", -40.0);
+	obs_data_set_default_double(settings, "yell_at", -12.0);
 	obs_data_set_default_int(settings, "hold", 140);
 	obs_data_set_default_int(settings, "bounce", 100);
 	obs_data_set_default_int(settings, "breathing", 100);
@@ -353,6 +357,8 @@ static void update(void *data, obs_data_t *settings)
 	const char *mic = obs_data_get_string(settings, "mic");
 
 	h->talk_at = (float)obs_data_get_double(settings, "talk_at");
+	h->yell_at = (float)obs_data_get_double(settings, "yell_at");
+	h->dim = obs_data_get_bool(settings, "dim");
 	h->hold = (float)obs_data_get_int(settings, "hold") / 1000.0f;
 	h->bounce = (float)obs_data_get_int(settings, "bounce") / 100.0f;
 	h->breathing = (float)obs_data_get_int(settings, "breathing") / 100.0f;
@@ -384,7 +390,8 @@ static void *create(obs_data_t *settings, obs_source_t *source)
 {
 	struct hoptuber *h = bzalloc(sizeof(*h));
 	h->source = source;
-	h->quiet_for = 999.0f;
+	h->quiet_for = h->no_yell_for = 999.0f;
+	h->brightness = 1.0f;
 	h->until_blink = 2.0f;
 	h->blink_min = 2.5f;
 	h->blink_max = 6.0f;
@@ -428,6 +435,14 @@ static void tick(void *data, float seconds)
 	const float db = h->mic_silent_for > 0.3f ? -100.0f : (float)atomic_load(&h->level) / 100.0f;
 	h->quiet_for = db > h->talk_at ? 0.0f : h->quiet_for + seconds;
 	h->talking = h->quiet_for <= h->hold;
+	h->no_yell_for = db > h->yell_at ? 0.0f : h->no_yell_for + seconds;
+	h->yelling = h->talking && h->no_yell_for <= h->hold;
+
+	// waits a second before going dark, so it doesn't flicker between words
+	const float bright = h->dim && h->quiet_for > 1.0f ? 0.3f : 1.0f;
+	h->brightness += (bright - h->brightness) * (1.0f - expf(-(bright < 1.0f ? 4.0f : 14.0f) * seconds));
+	if (fabsf(bright - h->brightness) < 0.002f)
+		h->brightness = bright;
 
 	if (h->blinking > 0.0f) {
 		h->blinking -= seconds;
@@ -454,12 +469,15 @@ static uint32_t get_width(void *data)
 	return h->height ? (uint32_t)(HEIGHT * (float)h->width / (float)h->height + 0.5f) : 0;
 }
 
-static void render(void *data, gs_effect_t *effect)
+static void render(void *data, gs_effect_t *unused)
 {
+	UNUSED_PARAMETER(unused);
 	struct hoptuber *h = data;
 	const bool shut = h->blinking > 0.0f;
 	gs_texture_t **sizes = h->pictures[shut ? (h->talking ? EYES_CLOSED_MOUTH_OPEN : EYES_CLOSED_MOUTH_CLOSED)
 						 : (h->talking ? EYES_OPEN_MOUTH_OPEN : EYES_OPEN_MOUTH_CLOSED)];
+	if (h->yelling && h->pictures[YELLING][0])
+		sizes = h->pictures[YELLING];
 	if (!sizes[0])
 		return;
 
@@ -487,8 +505,11 @@ static void render(void *data, gs_effect_t *effect)
 	else if (scale <= 0.5f && sizes[1])
 		picture = sizes[1];
 
+	gs_effect_t *effect = obs_get_base_effect(OBS_EFFECT_DEFAULT);
 	gs_effect_set_texture_srgb(gs_effect_get_param_by_name(effect, "image"), picture);
-	gs_draw_sprite(picture, 0, h->width, h->height);
+	gs_effect_set_float(gs_effect_get_param_by_name(effect, "multiplier"), h->brightness);
+	while (gs_effect_loop(effect, h->brightness < 1.0f ? "DrawMultiply" : "Draw"))
+		gs_draw_sprite(picture, 0, h->width, h->height);
 
 	gs_matrix_pop();
 	gs_blend_state_pop();
@@ -529,12 +550,18 @@ static obs_properties_t *properties(void *data)
 	p = obs_properties_add_float_slider(props, "talk_at", "Talk at", -60.0, 0.0, 0.5);
 	obs_property_float_set_suffix(p, " dB");
 	obs_property_set_long_description(p, "Louder than this opens the mouth. Same numbers as the audio mixer.");
+	p = obs_properties_add_float_slider(props, "yell_at", "Yell at", -60.0, 0.0, 0.5);
+	obs_property_float_set_suffix(p, " dB");
+	obs_property_set_long_description(p, "Louder than this shows the yelling picture.");
+	obs_property_set_visible(p, h && h->pictures[YELLING][0]); // only for models that have one
 	p = obs_properties_add_int_slider(props, "hold", "Mouth stays open", 0, 1000, 10);
 	obs_property_int_set_suffix(p, " ms");
 	p = obs_properties_add_int_slider(props, "bounce", "Bounce", 0, 300, 5);
 	obs_property_int_set_suffix(p, "%");
 	p = obs_properties_add_int_slider(props, "breathing", "Breathing", 0, 300, 5);
 	obs_property_int_set_suffix(p, "%");
+
+	obs_properties_add_bool(props, "dim", "Go darker when I'm quiet");
 
 	obs_properties_add_button2(props, "open_again", "Open the model file again", open_again, h);
 	obs_properties_add_text(props, "credits", "HopTuber " HOPTUBER_VERSION " by <a href=\"https://ko-fi.com/jozinblaze\">JozinBlaze</a>",
@@ -545,7 +572,7 @@ static obs_properties_t *properties(void *data)
 static struct obs_source_info hoptuber_info = {
 	.id = "hoptuber",
 	.type = OBS_SOURCE_TYPE_INPUT,
-	.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_SRGB,
+	.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW | OBS_SOURCE_SRGB,
 	.icon_type = OBS_ICON_TYPE_IMAGE,
 	.get_name = get_name,
 	.create = create,

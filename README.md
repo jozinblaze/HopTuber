@@ -21,19 +21,22 @@ To remove it, close OBS and delete that `hoptuber` folder.
 | Model | your `.pngtuber` file |
 | Mic | finds your mic by itself, or pick one |
 | Talk at | louder than this opens the mouth, same numbers as the OBS mixer |
+| Yell at | louder than this shows the yelling picture, only there if the model has one |
 | Mouth stays open | how long it stays open after a sound |
 | Bounce / Breathing | how much it moves, 0 is off |
+| Go darker when I'm quiet | fades darker after a second of quiet, and back when you talk |
 
 ## Make your own model
 
-Open `model-maker.html` in your browser and drop in 4 PNGs, all the same size:
+Open `model-maker.html` in your browser and drop in your PNGs, all the same size:
 
 - eyes open, mouth closed
 - eyes open, mouth open
 - eyes closed, mouth closed
 - eyes closed, mouth open
+- yelling (optional), shows when you get loud
 
-If the file names have things like `EyesOpen_MouthClosed` in them, it sorts them for you. Nothing gets uploaded.
+If the file names have things like `EyesOpen_MouthClosed` or `Yelling` in them, it sorts them for you. Nothing gets uploaded.
 
 A model file only holds pictures and settings, never code.
 
